@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Responsive Workout Timer</title>
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f0f0f0;
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 10px;
+            touch-action: manipulation;
+        }
+
+        h1 {
+            color: red;
+            -webkit-text-stroke: 1px black;
+            font-size: 2.5rem;
+            margin: 10px 0;
+        }
+
+        .controls {
+            text-align: center;
+            width: 100%;
+        }
+
+        .timer-container {
+            display: flex;
+            gap: 20px;
+            justify-content: center;
+            font-size: 3rem;
+            font-weight: bold;
+            margin: 10px 0;
+        }
+
+        #timerDisplay { color: black; }
+        #countUpDisplay { color: #28a745; }
+
+        #motivation {
+            color: red;
+            font-size: 2.2rem;
+            font-weight: bold;
+            text-transform: uppercase;
+            text-shadow: 1px 1px 5px yellow;
+            height: 1.2em;
+            margin: 10px 0;
+        }
+
+        input { 
+            padding: 12px; 
+            font-size: 1.2rem; 
+            width: 80px; 
+            text-align: center;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+
+        button { 
+            padding: 15px 25px; 
+            font-size: 1.1rem; 
+            cursor: pointer; 
+            margin: 5px; 
+            background: #fff;
+            border: 1px solid #333;
+            border-radius: 8px;
+            font-weight: bold;
+        }
+
+        #triangleCanvas {
+            background-color: white;
+            border: 2px solid #333;
+            max-width: 95%; 
+            height: auto;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>TIMER</h1>
+
+    <div class="controls">
+        <input type="number" id="timeInput" placeholder="Min" value="30">
+        
+        <div class="timer-container">
+            <div id="timerDisplay">0:00</div>
+            <div id="countUpDisplay">0:00</div>
+        </div>
+        
+        <div style="display: flex; justify-content: center;">
+            <button id="startBtn">START</button>
+            <button id="pauseBtn">PAUSE</button>
+        </div>
+
+        <div id="motivation"></div>
+    </div>
+
+    <canvas id="triangleCanvas" width="500" height="400"></canvas>
+
+    <script>
+        let timeLeft = 0;
+        let timerId = null;
+        let animationId = null;
+        let startTime = 0;
+        let pausedTime = 0;
+        let isRunning = false;
+        let wakeLock = null;
+
+        const phrases = [
+            "keep going", "come on", "thats it", "almost there", 
+            "push it", "go go", "don't be lazy", "push push push", 
+            "getting there", "you got this", "don't Cheat", "burn those calories", "get stong", "max out", "push it real good", "do be a wimp"
+        ];
+
+        const canvas = document.getElementById('triangleCanvas');
+        const ctx = canvas.getContext('2d');
+        const display = document.getElementById('timerDisplay');
+        const upDisplay = document.getElementById('countUpDisplay');
+        const motivationDiv = document.getElementById('motivation');
+
+        let audioCtx = null;
+
+        // Screen Stay-Awake Logic
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                }
+            } catch (err) {
+                console.log("Wake Lock error:", err);
+            }
+        }
+
+        function releaseWakeLock() {
+            if (wakeLock !== null) {
+                wakeLock.release();
+                wakeLock = null;
+            }
+        }
+
+        function playBeep(volume, type) {
+            try {
+                if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                oscillator.type = type; 
+                oscillator.frequency.setValueAtTime(440, audioCtx.currentTime); 
+                gainNode.gain.setValueAtTime(volume, audioCtx.currentTime); 
+                gainNode.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.5);
+                oscillator.start();
+                oscillator.stop(audioCtx.currentTime + 0.5);
+            } catch (e) { console.log("Audio error"); }
+        }
+
+        const p1 = { x: 250, y: 50 }; 
+        const p2 = { x: 100, y: 350 }; 
+        const p3 = { x: 400, y: 350 }; 
+
+        function drawScene(elapsedSeconds) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y);
+            ctx.closePath();
+            ctx.strokeStyle = 'black';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+
+            const drawX = (x, y) => {
+                ctx.beginPath();
+                ctx.moveTo(x-8, y-8); ctx.lineTo(x+8, y+8);
+                ctx.moveTo(x+8, y-8); ctx.lineTo(x-8, y+8);
+                ctx.stroke();
+            };
+            drawX((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+            drawX((p2.x + p3.x) / 2, (p2.y + p3.y) / 2);
+            drawX((p3.x + p1.x) / 2, (p3.y + p1.y) / 2);
+
+            const cycleTime = elapsedSeconds % 60;
+            const lerp = (s, e, p) => ({ x: s.x + (e.x - s.x) * p, y: s.y + (e.y - s.y) * p });
+
+            let dotPos;
+            if (cycleTime < 20) dotPos = lerp(p1, p2, cycleTime / 20);
+            else if (cycleTime < 40) dotPos = lerp(p2, p3, (cycleTime - 20) / 20);
+            else dotPos = lerp(p3, p1, (cycleTime - 40) / 20);
+
+            ctx.beginPath();
+            ctx.arc(dotPos.x, dotPos.y, 10, 0, Math.PI * 2);
+            ctx.fillStyle = 'red';
+            ctx.fill();
+        }
+
+        function updateTimer() {
+            if (timeLeft <= 0) {
+                pauseTimer();
+                return;
+            }
+            timeLeft--;
+            
+            const mins = Math.floor(timeLeft / 60);
+            const secs = timeLeft % 60;
+            display.innerText = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+
+            const elapsedTotal = Math.floor((Date.now() - startTime) / 1000);
+            const upMins = Math.floor(elapsedTotal / 60);
+            const upSecs = elapsedTotal % 60;
+            upDisplay.innerText = `${upMins}:${upSecs < 10 ? '0' : ''}${upSecs}`;
+
+            const cycleSeconds = elapsedTotal % 60;
+
+            if (elapsedTotal > 0 && elapsedTotal % 30 === 0) {
+                motivationDiv.innerText = phrases[Math.floor(Math.random() * phrases.length)];
+                setTimeout(() => { motivationDiv.innerText = ""; }, 1000);
+            }
+
+            if ([10, 30, 50].includes(cycleSeconds)) playBeep(0.05, 'sine');
+            if ([20, 40, 0].includes(cycleSeconds) && elapsedTotal !== 0) playBeep(0.3, 'square');
+        }
+
+        function animate() {
+            if (!isRunning) return;
+            drawScene((Date.now() - startTime) / 1000);
+            animationId = requestAnimationFrame(animate);
+        }
+
+        async function startTimer() {
+            if (isRunning) return;
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            
+            await requestWakeLock(); // Start screen lock
+
+            const inputVal = document.getElementById('timeInput').value;
+            if (timeLeft <= 0) {
+                timeLeft = parseInt(inputVal) * 60;
+                pausedTime = 0;
+            }
+
+            if (timeLeft > 0) {
+                isRunning = true;
+                startTime = Date.now() - (pausedTime * 1000);
+                timerId = setInterval(updateTimer, 1000);
+                animate();
+            }
+        }
+
+        function pauseTimer() {
+            isRunning = false;
+            clearInterval(timerId);
+            cancelAnimationFrame(animationId);
+            pausedTime = (Date.now() - startTime) / 1000;
+            releaseWakeLock(); // Release screen lock
+        }
+
+        document.getElementById('startBtn').addEventListener('click', startTimer);
+        document.getElementById('pauseBtn').addEventListener('click', pauseTimer);
+        drawScene(0);
+    </script>
+</body>
+</html>
